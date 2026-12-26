@@ -128,6 +128,11 @@
     if(k===KEY&&!syncing){
       const previous=localStorage.getItem(KEY);
       if(previous&&validSnapshot(previous))originalSet(KEY+'_last_good',previous);
+      if(validSnapshot(v)){
+        const normalized=JSON.parse(v),zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+        for(const item of [...normalized.reminders,...normalized.events,...normalized.core])if(item&&!item.timeZone)item.timeZone=zone;
+        v=JSON.stringify(normalized);
+      }
     }
     originalSet(k,v);
     if(k===KEY&&!syncing){clearTimeout(syncTimer);syncTimer=setTimeout(pushCloud,500)}
