@@ -118,6 +118,7 @@
     channel=supa.channel('rayy-sync-'+uid).on('postgres_changes',{event:'*',schema:'public',table:'rayy_user_data',filter:'user_id=eq.'+uid},payload=>{const incoming=payload.new?.data;if(!incoming)return;const local=get();if(syncTimer){localStorage.setItem('rayy_sync_conflict_'+Date.now(),JSON.stringify({local,cloud:incoming,receivedAt:new Date().toISOString()}));authStatus('Another device changed Rayy while this device had unsynced edits. A copy of both versions was saved; review before continuing.');return;}lastCloudUpdatedAt=payload.new?.updated_at||lastCloudUpdatedAt;syncing=true;rawSet(KEY,JSON.stringify(incoming));syncing=false;try{Object.assign(window.data,incoming);window.render?.();}catch(e){}authStatus('Synced just now');}).subscribe();
   }
   async function pushCloud(){
+    syncTimer=null;
     if(!supa||syncing)return;const {data:sd}=await supa.auth.getSession();const uid=sd?.session?.user?.id;if(!uid)return;const {data:cloud,error:readError}=await supa.from('rayy_user_data').select('updated_at').eq('user_id',uid).maybeSingle();if(readError){authStatus('Sync paused: '+readError.message);return;}if((cloud?.updated_at||null)!==(lastCloudUpdatedAt||null)){const local=get();localStorage.setItem('rayy_sync_conflict_'+Date.now(),JSON.stringify({local,cloudUpdatedAt:cloud?.updated_at||null,detectedAt:new Date().toISOString()}));authStatus('Sync paused: cloud data changed elsewhere. Your local copy was preserved; no automatic overwrite was made.');return;}const d=get();d._syncUpdatedAt=new Date().toISOString();const upload=await supa.from('rayy_user_data').upsert({user_id:uid,data:d,updated_at:d._syncUpdatedAt});if(upload.error){authStatus('Sync error: '+upload.error.message);return;}lastCloudUpdatedAt=d._syncUpdatedAt;
   }
   let lastCloudUpdatedAt=null;
@@ -141,7 +142,7 @@
   function showRayyNotification(title,body){if(Notification.permission==='granted')new Notification(title,{body,icon:'icon.png',tag:title});}
   function notificationTick(){
     const d=get(),now=new Date(),hh=String(now.getHours()).padStart(2,'0'),mm=String(now.getMinutes()).padStart(2,'0'),hm=hh+':'+mm;
-    const morning=d.settings?.morningTime||'08:00',night=d.settings?.nightTime||'21:00',day=now.toISOString().slice(0,10);
+    const morning=d.settings?.morningTime||'08:00',night=d.settings?.nightTime||'21:00',day=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
     if(d.settings?.notifyMorning&&hm===morning&&localStorage.getItem('rayy_notified_morning_'+day)!=='1'){rawSet('rayy_notified_morning_'+day,'1');showRayyNotification('Rayy — Good morning','Your day is ready. Review your schedule and priorities.');}
     if(d.settings?.notifyNight&&hm===night&&localStorage.getItem('rayy_notified_night_'+day)!=='1'){rawSet('rayy_notified_night_'+day,'1');showRayyNotification('Rayy — Night review','Take a minute to review what you completed and what moves to tomorrow.');}
   }
