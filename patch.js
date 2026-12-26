@@ -31,13 +31,13 @@
     if(endDate<startDate)return toast('To date must be on or after From date.');
     const days=[...$('coreDays').querySelectorAll('.on')].map(b=>+b.dataset.day);
     if($('coreRepeat').value==='weekly'&&!days.length)return toast('Choose at least one day.');
-    const c={id:id||crypto.randomUUID(),title,startDate,endDate,start,end,repeat:$('coreRepeat').value,days,category:$('coreCategory').value,location:$('coreLocation').value.trim(),notes:$('coreNotes').value.trim(),overnight:isOvernight(start,end)};
+    const c={id:id||crypto.randomUUID(),title,startDate,endDate,start,end,repeat:$('coreRepeat').value,days,category:$('coreCategory').value,location:$('coreLocation').value.trim(),notes:$('coreNotes').value.trim(),overnight:isOvernight(start,end),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'};
     d.core=d.core||[];const i=d.core.findIndex(x=>x.id===c.id);if(i>=0)d.core[i]=c;else d.core.push(c);rawSet(KEY,JSON.stringify(d));$('coreModal').classList.remove('open');toast(c.overnight?'Overnight core schedule saved.':'Core schedule saved.');setTimeout(()=>location.reload(),120);
   }
   function saveEvent(){
     const d=get(),id=window.__rayyEventId||null,title=$('eventTitle').value.trim(),date=$('eventDate').value,start=$('eventStart').value,end=$('eventEnd').value;
     if(!title||!date||!start||!end)return toast('Add a title, date, start and end time.');
-    const e={id:id||crypto.randomUUID(),title,date,start,end,category:$('eventCategory').value,repeat:$('eventRepeat').value,location:$('eventLocation').value.trim(),notes:$('eventNotes').value.trim(),overnight:isOvernight(start,end)};
+    const endDate=isOvernight(start,end)?new Date(date+'T12:00:00'):null;if(endDate)endDate.setDate(endDate.getDate()+1);const e={id:id||crypto.randomUUID(),title,date,endDate:endDate?`${endDate.getFullYear()}-${String(endDate.getMonth()+1).padStart(2,'0')}-${String(endDate.getDate()).padStart(2,'0')}`:date,start,end,category:$('eventCategory').value,repeat:$('eventRepeat').value,location:$('eventLocation').value.trim(),notes:$('eventNotes').value.trim(),overnight:isOvernight(start,end),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'};
     d.events=d.events||[];const i=d.events.findIndex(x=>x.id===e.id);if(i>=0)d.events[i]=e;else d.events.push(e);rawSet(KEY,JSON.stringify(d));$('eventModal').classList.remove('open');toast(e.overnight?'Overnight event saved.':'Calendar event saved.');setTimeout(()=>location.reload(),120);
   }
   function fixOvernightBlocks(){
@@ -108,20 +108,29 @@
     const {data:row,error}=await supa.from('rayy_user_data').select('data,updated_at').eq('user_id',uid).maybeSingle();
     if(error){authStatus('Sync error: '+error.message);return;}
     const local=get();
-    if(!row){local._syncUpdatedAt=new Date().toISOString();rawSet(KEY,JSON.stringify(local));await supa.from('rayy_user_data').upsert({user_id:uid,data:local,updated_at:local._syncUpdatedAt});authStatus('Connected · this device uploaded its data');return;}
-    const cloudTime=new Date(row.updated_at||0).getTime(),localTime=new Date(local._syncUpdatedAt||0).getTime();
-    if(localTime>cloudTime){await supa.from('rayy_user_data').upsert({user_id:uid,data:local,updated_at:local._syncUpdatedAt});authStatus('Connected · latest device data uploaded');}
+    if(!row){local._syncUpdatedAt=new Date().toISOString();const first=await supa.from('rayy_user_data').upsert({user_id:uid,data:local,updated_at:local._syncUpdatedAt});if(first.error){authStatus('Sync error: '+first.error.message);return;}lastCloudUpdatedAt=local._syncUpdatedAt;rawSet(KEY,JSON.stringify(local));authStatus('Connected · this device uploaded its data');return;}
+    lastCloudUpdatedAt=row.updated_at||null;const cloudTime=new Date(row.updated_at||0).getTime(),localTime=new Date(local._syncUpdatedAt||0).getTime();
+    if(localTime>cloudTime){const upload=await supa.from('rayy_user_data').upsert({user_id:uid,data:local,updated_at:local._syncUpdatedAt});if(upload.error){authStatus('Sync error: '+upload.error.message);return;}lastCloudUpdatedAt=local._syncUpdatedAt;authStatus('Connected · latest device data uploaded');}
     else{syncing=true;rawSet(KEY,JSON.stringify(row.data||{}));syncing=false;try{Object.assign(window.data,row.data||{});window.render?.();}catch(e){}authStatus('Connected · synced from cloud');}
   }
   function subscribe(uid){
     if(channel)supa.removeChannel(channel);
-    channel=supa.channel('rayy-sync-'+uid).on('postgres_changes',{event:'*',schema:'public',table:'rayy_user_data',filter:'user_id=eq.'+uid},payload=>{const incoming=payload.new?.data;if(!incoming)return;syncing=true;rawSet(KEY,JSON.stringify(incoming));syncing=false;try{Object.assign(window.data,incoming);window.render?.();}catch(e){}authStatus('Synced just now');}).subscribe();
+    channel=supa.channel('rayy-sync-'+uid).on('postgres_changes',{event:'*',schema:'public',table:'rayy_user_data',filter:'user_id=eq.'+uid},payload=>{const incoming=payload.new?.data;if(!incoming)return;const local=get();if(syncTimer){localStorage.setItem('rayy_sync_conflict_'+Date.now(),JSON.stringify({local,cloud:incoming,receivedAt:new Date().toISOString()}));authStatus('Another device changed Rayy while this device had unsynced edits. A copy of both versions was saved; review before continuing.');return;}lastCloudUpdatedAt=payload.new?.updated_at||lastCloudUpdatedAt;syncing=true;rawSet(KEY,JSON.stringify(incoming));syncing=false;try{Object.assign(window.data,incoming);window.render?.();}catch(e){}authStatus('Synced just now');}).subscribe();
   }
   async function pushCloud(){
-    if(!supa||syncing)return;const {data:sd}=await supa.auth.getSession();const uid=sd?.session?.user?.id;if(!uid)return;const d=get();d._syncUpdatedAt=new Date().toISOString();rawSet(KEY,JSON.stringify(d));await supa.from('rayy_user_data').upsert({user_id:uid,data:d,updated_at:d._syncUpdatedAt});
+    if(!supa||syncing)return;const {data:sd}=await supa.auth.getSession();const uid=sd?.session?.user?.id;if(!uid)return;const {data:cloud,error:readError}=await supa.from('rayy_user_data').select('updated_at').eq('user_id',uid).maybeSingle();if(readError){authStatus('Sync paused: '+readError.message);return;}if((cloud?.updated_at||null)!==(lastCloudUpdatedAt||null)){const local=get();localStorage.setItem('rayy_sync_conflict_'+Date.now(),JSON.stringify({local,cloudUpdatedAt:cloud?.updated_at||null,detectedAt:new Date().toISOString()}));authStatus('Sync paused: cloud data changed elsewhere. Your local copy was preserved; no automatic overwrite was made.');return;}const d=get();d._syncUpdatedAt=new Date().toISOString();const upload=await supa.from('rayy_user_data').upsert({user_id:uid,data:d,updated_at:d._syncUpdatedAt});if(upload.error){authStatus('Sync error: '+upload.error.message);return;}lastCloudUpdatedAt=d._syncUpdatedAt;
   }
+  let lastCloudUpdatedAt=null;
+  const validSnapshot=value=>{try{const d=JSON.parse(value);return d&&typeof d==='object'&&!Array.isArray(d)&&Array.isArray(d.reminders)&&Array.isArray(d.events)&&Array.isArray(d.core)&&Array.isArray(d.goals)&&Array.isArray(d.history)&&d.settings&&typeof d.settings==='object'}catch{return false}};
   const originalSet=localStorage.setItem.bind(localStorage);
-  localStorage.setItem=function(k,v){originalSet(k,v);if(k===KEY&&!syncing){clearTimeout(syncTimer);syncTimer=setTimeout(pushCloud,500)}};
+  localStorage.setItem=function(k,v){
+    if(k===KEY&&!syncing){
+      const previous=localStorage.getItem(KEY);
+      if(previous&&validSnapshot(previous))originalSet(KEY+'_last_good',previous);
+    }
+    originalSet(k,v);
+    if(k===KEY&&!syncing){clearTimeout(syncTimer);syncTimer=setTimeout(pushCloud,500)}
+  };
 
   async function ensureNotifications(){
     if(!('Notification' in window))return toast('This device/browser does not support notifications.');
